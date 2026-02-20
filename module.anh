@@ -1,0 +1,3 @@
+SayHello
+    IO.Print="Hello from module!"
+end()
