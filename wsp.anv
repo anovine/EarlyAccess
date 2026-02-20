@@ -1,2 +1,0 @@
-require("module")
-call SayHello from (hello)
