@@ -9,18 +9,27 @@
 #define MAX_LINE 1024
 #define MAX_FUNCS 100
 #define MAX_FUNC_NAME 64
-#define MAX_MODULE_NAME 64
 #define MAX_FUNC_BODY 4096
+#define MAX_CLASSES 50
+#define MAX_CLASS_NAME 64
+#define MAX_CLASS_BODY 8192
 #define MAX_CALLSTACK 50
 
 typedef struct {
+    char name[MAX_CLASS_NAME];
+    char body[MAX_CLASS_BODY];
+} AnovineClass;
+
+typedef struct {
     char name[MAX_FUNC_NAME];
-    char module[MAX_MODULE_NAME]; // Module name
     char body[MAX_FUNC_BODY];
 } AnovineFunc;
 
 static AnovineFunc functions[MAX_FUNCS];
 static int func_count = 0;
+
+static AnovineClass classes[MAX_CLASSES];
+static int class_count = 0;
 
 static char callstack[MAX_CALLSTACK][128];
 static int callstack_level = 0;
@@ -50,22 +59,44 @@ static void print_callstack(const char* message) {
     printf("Error: %s\n", message);
 }
 
+static void check_incorrect_language(const char* line) {
+    char buffer[MAX_LINE];
+    strcpy(buffer, line);
+    char* tline = trim(buffer);
+    if(strlen(tline)==0) return;
+
+    if(strncmp(tline,"def ",4)==0)
+        { print_callstack("This is Python and not Anovine."); exit(1); }
+    if(strncmp(tline,"class ",6)==0)
+        { print_callstack("This is Java/C# and not Anovine."); exit(1); }
+    if(strstr(tline,"Console.WriteLine("))
+        { print_callstack("This is C# and not Anovine."); exit(1); }
+    if(strstr(tline,"System.out.println("))
+        { print_callstack("This is Java and not Anovine."); exit(1); }
+    if(strstr(tline,"function "))
+        { print_callstack("This is JavaScript and not Anovine."); exit(1); }
+}
+
 /* ============== FORWARD DECLARATIONS ============== */
-static void call_function(const char* name, const char* module);
-static void run_anovine_file(const char* filename, const char* module_name);
+static void call_function(const char* name);
+static void start_class(const char* name);
 
 /* ================= EXECUTION ================= */
 
-static void execute_line(char* tline, const char* current_module) {
+static void execute_line(char* tline) {
 
     /* ===== call function ===== */
     if(strncmp(tline,"call ",5)==0){
-        char fname[256], modname[128];
-        if(sscanf(tline,"call %255s from (%127[^)])",fname,modname)==2){
-            call_function(fname, modname);
-        } else {
-            call_function(tline+5, current_module); // call within current module or global
-        }
+        char fname[256];
+        sscanf(tline,"call %s",fname);
+        call_function(fname);
+    }
+
+    /* ===== StartClass ===== */
+    else if(strncmp(tline,"StartClass ",11)==0){
+        char cls[128];
+        sscanf(tline,"StartClass %127s",cls);
+        start_class(cls);
     }
 
     /* ===== IO.Print ===== */
@@ -75,30 +106,49 @@ static void execute_line(char* tline, const char* current_module) {
         printf("%s\n",msg);
     }
 
-    /* ===== require(module.anh) ===== */
-    else if(strncmp(tline,"require(",8)==0){
-        char module[256];
-        if(sscanf(tline,"require(\"%255[^\"]\")",module)==1){
-            if(strstr(module,".anh")==NULL)
-                strcat(module,".anh");
-            run_anovine_file(module,module);
+    /* ===== StartProcess ===== */
+    else if(strncmp(tline,"StartProcess=",13)==0){
+        char process[512];
+        if(sscanf(tline,"StartProcess=\"%511[^\"]\"",process)==1){
+
+            // Determine if user provided full path
+            int has_path = strchr(process,'\\') != NULL || strchr(process,'/') != NULL;
+            if(has_path){
+                struct stat path_stat;
+                if(stat(process,&path_stat)==0){
+                    if(S_ISDIR(path_stat.st_mode)){
+                        print_callstack("This is a folder, not an executable.");
+                        return;
+                    }
+                } else {
+                    print_callstack("Executable not found at full path.");
+                    return;
+                }
+            }
+
+            // Launch process using system()
+            int ret = system(process);
+            if(ret != 0){
+                print_callstack("Failed to start the process. Make sure it is an executable.");
+            }
+
         } else {
-            print_callstack("Invalid require syntax.");
+            print_callstack("Invalid StartProcess syntax.");
         }
     }
 }
 
 /* ================= FUNCTION ================= */
 
-static void call_function(const char* name, const char* module) {
+static void call_function(const char* name) {
     push_stack(name);
-    for(int i=0;i<func_count;i++){
-        if(strcmp(functions[i].name,name)==0 &&
-           ((module==NULL) || strcmp(functions[i].module,module)==0)){
+    for(int i=0;i<func_count;i++) {
+        if(strcmp(functions[i].name,name)==0) {
             char* copy = strdup(functions[i].body);
             char* line = strtok(copy,"\n");
             while(line){
-                execute_line(trim(line), functions[i].module);
+                check_incorrect_language(line);
+                execute_line(trim(line));
                 line = strtok(NULL,"\n");
             }
             free(copy);
@@ -106,50 +156,81 @@ static void call_function(const char* name, const char* module) {
             return;
         }
     }
-    print_callstack("Function not found in module.");
+    print_callstack("Function not found.");
+    pop_stack();
+}
+
+/* ================= CLASS ================= */
+
+static void start_class(const char* name) {
+    push_stack(name);
+    for(int i=0;i<class_count;i++) {
+        if(strcmp(classes[i].name,name)==0) {
+            char* copy = strdup(classes[i].body);
+            char* line = strtok(copy,"\n");
+            while(line){
+                check_incorrect_language(line);
+                execute_line(trim(line));
+                line = strtok(NULL,"\n");
+            }
+            free(copy);
+            pop_stack();
+            return;
+        }
+    }
+    print_callstack("Class not found.");
     pop_stack();
 }
 
 /* ================= FILE RUNNER ================= */
 
-static void run_anovine_file(const char* filename, const char* module_name){
+static void run_anovine_file(const char* filename) {
+    push_stack(filename);
+
     FILE* file = fopen(filename,"r");
     if(!file){
-        print_callstack("Cannot open file.");
+        print_callstack("Cannot open .anv file.");
+        pop_stack();
         return;
     }
 
     char line[MAX_LINE];
-    char current_func[MAX_FUNC_NAME];
-    int in_function = 0;
 
     while(fgets(line,sizeof(line),file)){
+        check_incorrect_language(line);
         char* tline = trim(line);
 
-        /* ===== automatically register top-level lines as functions ===== */
-        if(!in_function && strlen(tline)>0){
-            strcpy(current_func,tline); // function name = line itself
-            functions[func_count].body[0]='\0';
-            strcpy(functions[func_count].name,current_func);
-            strcpy(functions[func_count].module,module_name?module_name:"");
-            in_function = 1;
-            continue;
-        }
+        if(strncmp(tline,"bytes.",6)==0){
+            char cname[64];
+            sscanf(tline,"bytes.%s",cname);
+            strcpy(classes[class_count].name,cname);
+            classes[class_count].body[0]='\0';
 
-        /* Collect function body until end() */
-        if(in_function){
-            if(strstr(tline,"end()")){
-                func_count++;
-                in_function = 0;
-            } else {
+            while(fgets(line,sizeof(line),file)){
+                if(strstr(line,"end()")) break;
+                strcat(classes[class_count].body,line);
+            }
+            class_count++;
+        }
+        else if(strncmp(tline,"global ",7)==0){
+            char fname[64];
+            sscanf(tline,"global %s",fname);
+            strcpy(functions[func_count].name,fname);
+            functions[func_count].body[0]='\0';
+
+            while(fgets(line,sizeof(line),file)){
+                if(strstr(line,"end()")) break;
                 strcat(functions[func_count].body,line);
             }
-        } else {
-            execute_line(tline,module_name);
+            func_count++;
+        }
+        else{
+            execute_line(tline);
         }
     }
 
     fclose(file);
+    pop_stack();
 }
 
 #endif
